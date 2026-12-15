@@ -164,7 +164,7 @@ function stage(n, opts) {
     parTicks: opts.parTicks ?? 300,
     maxTicks: opts.maxTicks ?? 0,
     moveLimit: opts.moveLimit ?? 0,
-    mechanics: { allowUndo: false, rivalsEatFood: true, ...(opts.mechanics || {}) },
+    mechanics: { allowUndo: false, rivalsEatFood: true, deathMass: true, coil: true, ...(opts.mechanics || {}) },
     themeId: opts.theme || THEMES[n % THEMES.length].id,
   };
 }
@@ -319,6 +319,14 @@ export const CHALLENGES = [
     maxTicks: 300, tickMs: 120, parTicks: 300, obstacles: 'lanes',
     rivals: [{ tier: 'big', length: 6 }, { tier: 'big', length: 5 }], themeId: 'hollow',
   },
+  {
+    id: 'ch-boss', name: 'The Warden', desc: 'Trap the huge Warden in a coil and win its pile.',
+    seed: seedFromString('challenge:boss'), grid: { w: 22, h: 22 },
+    food: { count: 4, goldenChance: 0.1 }, goals: [{ kind: 'rivals', count: 2 }],
+    maxTicks: 900, tickMs: 125, parTicks: 700, obstacles: 'none',
+    rivals: [{ tier: 'small', length: 3 }, { tier: 'big', length: 14, boss: true }], themeId: 'hollow',
+    mechanics: { deathMass: true, coil: true },
+  },
 ];
 
 // ---------------------------------------------------------------------------
@@ -351,7 +359,7 @@ export function dailyConfig(date = new Date()) {
     tickMs: 120,
     parTicks: 500,
     maxTicks: 900,
-    mechanics: { allowUndo: false, rivalsEatFood: true },
+    mechanics: { allowUndo: false, rivalsEatFood: true, deathMass: true, coil: true },
     themeId: THEMES[nextInt(rng, THEMES.length)].id,
   };
 }
@@ -367,7 +375,7 @@ export const PRACTICE_DIFFICULTIES = [
   { id: 'fierce', name: 'Fierce', tickMs: 90, rivals: [{ tier: 'small', length: 3 }, { tier: 'big', length: 6 }, { tier: 'big', length: 5 }], obstacles: 'cross', grid: { w: 20, h: 20 } },
 ];
 
-export function practiceConfig(difficultyId, themeId) {
+export function practiceConfig(difficultyId, themeId, tactic) {
   const d = PRACTICE_DIFFICULTIES.find((x) => x.id === difficultyId) || PRACTICE_DIFFICULTIES[0];
   return {
     id: 'practice-' + d.id,
@@ -381,8 +389,42 @@ export function practiceConfig(difficultyId, themeId) {
     tickMs: d.tickMs,
     parTicks: 400,
     maxTicks: 0,
-    mechanics: { allowUndo: true, rivalsEatFood: true },
+    mechanics: { allowUndo: true, rivalsEatFood: true, allowBoost: true, deathMass: true, coil: true, fleeing: true, powerups: true, ...(tactic && TACTICS.some((x) => x.id === tactic) ? { tactic } : {}) },
     themeId: themeId || 'meadow',
+    unranked: true,
+  };
+}
+
+// Tactic styles: earned by rounds played, chosen before a Practice run.
+export const TACTICS = [
+  { id: 'fighter', name: 'Fighter', desc: 'Every rival you beat scores 50 more.', rounds: 3 },
+  { id: 'trickster', name: 'Trickster', desc: 'Hunters only move every second tick.', rounds: 6 },
+  { id: 'builder', name: 'Builder', desc: 'Start two segments longer; coil bigger pens.', rounds: 10 },
+];
+
+// Monthly event: one arena rule per UTC month, rotating.
+export const MONTHLY_RULES = [
+  { id: 'swift', name: 'Swift Month', desc: 'Everything moves 25% faster.' },
+  { id: 'double-mass', name: 'Double Feast', desc: 'Death mass grows you twice as much.' },
+  { id: 'crowd', name: 'Crowded Garden', desc: 'Two more rivals roam the garden.' },
+  { id: 'sprites', name: 'Sprite Swarm', desc: 'Most berries flee. Catch them while boosting.' },
+];
+export function monthlyRule(date = new Date()) {
+  return MONTHLY_RULES[date.getUTCMonth() % MONTHLY_RULES.length];
+}
+export function eventConfig(date = new Date()) {
+  const rule = monthlyRule(date);
+  const month = date.toISOString().slice(0, 7);
+  const base = practiceConfig('steady', 'orchard');
+  return {
+    ...base,
+    id: 'event-' + month,
+    seed: seedFromString('event:' + month),
+    rivals: [...base.rivals, ...(rule.id === 'crowd' ? [{ tier: 'small', length: 2 }, { tier: 'big', length: 4 }] : [])],
+    tickMs: rule.id === 'swift' ? Math.round(base.tickMs * 0.75) : base.tickMs,
+    mechanics: { ...base.mechanics, allowUndo: false, fleeing: rule.id === 'sprites', rule: rule.id },
+    ruleId: rule.id,
+    month,
     unranked: true,
   };
 }
@@ -450,7 +492,7 @@ export function validateDescriptor(desc) {
       problems.push('survive goal exceeds time cap');
     }
     if (g.kind === 'length' && g.count > seen.size) problems.push('length goal exceeds reachable space');
-    if (g.kind === 'rivals' && (cfg.rivals || []).filter((r) => r.tier === 'small').length < g.count) {
+    if (g.kind === 'rivals' && (cfg.rivals || []).filter((r) => r.tier === 'small' || r.boss).length < g.count) {
       problems.push('not enough small rivals for rival goal');
     }
   }

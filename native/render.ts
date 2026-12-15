@@ -47,7 +47,7 @@ const SPRING_OMEGA = 5.2;
 const MAX_JOINTS = 384;
 const RIVAL_MAX_JOINTS = 64;
 const SUB = 2;
-const MAX_FOOD_VIEWS = 16;
+const MAX_FOOD_VIEWS = 40;
 const MAX_PARTICLES = 640;
 
 // ---------------------------------------------------------------- decoration randomness (never rules state)
@@ -444,7 +444,7 @@ let particles: ParticlePool | null = null;
 let pollen: PollenField | null = null;
 let playerView: SerpentView | null = null;
 const rivalViews = new Map<string, SerpentView>();
-interface FoodView { group: Group; berry: Mesh; golden: Mesh; key: string; phase: number; pop: number; kind: string }
+interface FoodView { group: Group; berry: Mesh; golden: Mesh; ice: Mesh; sprite: Mesh; key: string; phase: number; pop: number; kind: string }
 let foodViews: FoodView[] = [];
 let goldenMat: MeshStandardMaterial | MeshLambertMaterial | null = null;
 let goldenGlow = 1;
@@ -714,15 +714,17 @@ function buildFoodPool(): void {
   const gold = adjustForPalette(theme!.foodGolden, "foodGolden", palette);
   goldenMat = own(surface({ vertexColors: true, roughness: detailed ? 0.2 : 0.3, metalness: detailed ? 0.35 : 0, color: gold, emissive: gold, emissiveIntensity: 0.55, ...gloss }, detailed)) as MeshStandardMaterial;
   goldenGlow = detailed ? 1.6 : 1;
+  const iceMat = own(surface({ vertexColors: true, roughness: 0.2, color: 0x8fe3ff, emissive: 0x4fb8ff, emissiveIntensity: 0.6, ...gloss }, detailed));
+  const spriteMat = own(surface({ vertexColors: true, roughness: 0.3, color: 0xff7ad9, emissive: 0xff3fb4, emissiveIntensity: 0.45, ...gloss }, detailed));
   foodViews = [];
   for (let i = 0; i < MAX_FOOD_VIEWS; i++) {
     const group = new Group();
-    const b = new Mesh(berry, berryMat), g = new Mesh(golden, goldenMat);
-    b.castShadow = g.castShadow = true;
-    group.add(b, g);
+    const b = new Mesh(berry, berryMat), g = new Mesh(golden, goldenMat), ic = new Mesh(golden, iceMat), sp = new Mesh(berry, spriteMat);
+    b.castShadow = g.castShadow = ic.castShadow = sp.castShadow = true;
+    group.add(b, g, ic, sp);
     group.visible = false;
     world!.add(group);
-    foodViews.push({ group, berry: b, golden: g, key: "", phase: 0, pop: 0, kind: "berry" });
+    foodViews.push({ group, berry: b, golden: g, ice: ic, sprite: sp, key: "", phase: 0, pop: 0, kind: "berry" });
   }
 }
 
@@ -898,8 +900,10 @@ export function syncSnapshot(state: State | null, alpha: number, dt: number): vo
     if (fv.key !== key) {
       fv.key = key;
       fv.kind = f.kind;
-      fv.berry.visible = f.kind === "berry";
-      fv.golden.visible = f.kind === "golden";
+      fv.berry.visible = f.kind !== "golden" && f.kind !== "frost" && f.kind !== "feast" && f.kind !== "sprite";
+      fv.golden.visible = f.kind === "golden" || f.kind === "feast";
+      fv.ice.visible = f.kind === "frost";
+      fv.sprite.visible = f.kind === "sprite";
       cellToWorldV(f.x, f.y, fv.group.position);
       fv.phase = (hashCell(f.x, f.y, 0xfeed) % 628) / 100;
       fv.pop = 1;
@@ -925,6 +929,12 @@ export function playEvent(e: GameEvent): void {
     case "turn": playerView?.kickTilt(e.dir === "left" || e.dir === "down" ? 0.16 : -0.16); break;
     case "eat": if (e.cell) { const p = cellV(e.cell); particles?.burst(p.x, 0.2, p.z, e.kind === "golden" ? theme.foodGolden : theme.food, 0, countScale); } break;
     case "grow": if (hp) particles?.burst(hp.x, 0.2, hp.z, theme.grass[2] ?? theme.grass[0]!, 1, countScale); break;
+    case "boost":
+      playerView?.kickPulse(0.7);
+      if (hp) particles?.burst(hp.x, 0.2, hp.z, theme.foodGolden, 1, countScale);
+      break;
+    case "power": if (e.cell) { const p = cellV(e.cell); particles?.burst(p.x, 0.3, p.z, e.kind === "frost" ? 0x8fe3ff : theme.foodGolden, 2, countScale); } break;
+    case "coil": if (hp) particles?.burst(hp.x, 0.3, hp.z, theme.foodGolden, 2, countScale); break;
     case "rival-defeated": if (e.cell) { const p = cellV(e.cell); particles?.burst(p.x, 0.25, p.z, theme.rivalSmall, 1, countScale); } break;
     case "death":
       if (e.cell) { const p = cellV(e.cell); particles?.burst(p.x, 0.3, p.z, theme.food, 2, countScale); }
@@ -1104,7 +1114,8 @@ export function update(dt: number, W: number, H: number, rect: Rect): void {
     if (!fv.group.visible) continue;
     fv.pop = Math.max(0, fv.pop - dt * 2.2);
     fv.group.position.y = Math.sin(simTime * 2.2 + fv.phase) * bobAmp;
-    const sc = 1 + fv.pop * 0.55 + (fv.kind === "golden" ? Math.sin(simTime * 3 + fv.phase) * 0.05 : 0);
+    const size = fv.kind === "trail" ? 0.55 : fv.kind === "mass" ? 0.75 : 1;
+    const sc = size * (1 + fv.pop * 0.55 + (fv.kind === "golden" || fv.kind === "feast" || fv.kind === "frost" ? Math.sin(simTime * 3 + fv.phase) * 0.05 : 0));
     fv.group.scale.set(sc, sc, sc);
     if (fv.kind === "golden" && goldenMat) goldenMat.emissiveIntensity = (0.5 + Math.sin(simTime * 3.1 + fv.phase) * 0.2) * goldenGlow;
   }

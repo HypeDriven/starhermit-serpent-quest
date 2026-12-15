@@ -10,65 +10,85 @@ touch =Practice
 until 300 Undo available
 frames 10
 save land-setup
-# Practice (steady): won (objective-complete) at tick 108, total 1174
+# Practice (steady): lost (crashed-obstacle) at tick 88, total 98
 touch =Start round
 until 600 =Go!
 frames 3
-key ArrowRight 1
+key ArrowLeft 1
 frames 2
 key KeyH 1
-frames 18
+frames 42
 key ArrowDown 1
-frames 30
+frames 22
 key ArrowLeft 1
-frames 39
+frames 7
 key ArrowDown 1
-frames 14
-key ArrowLeft 1
-frames 38
-key ArrowUp 1
-frames 15
+frames 6
 key ArrowLeft 1
 frames 6
-key ArrowUp 1
-frames 22
+key ArrowDown 1
+frames 6
 key ArrowRight 1
-frames 95
-key ArrowUp 1
-frames 14
-key ArrowLeft 1
-frames 79
-key ArrowDown 1
-frames 31
-key ArrowLeft 1
 frames 6
 key ArrowDown 1
-frames 22
+frames 6
 key ArrowRight 1
 frames 63
-key ArrowUp 1
-frames 30
+key ArrowDown 1
+frames 6
 key ArrowRight 1
+frames 30
+key ArrowUp 1
 frames 39
+key ArrowRight 1
+frames 14
 key ArrowDown 1
 frames 14
-key ArrowRight 1
-frames 6
-key ArrowUp 1
-frames 23
 key ArrowLeft 1
-frames 54
+frames 14
 key ArrowUp 1
-frames 23
+frames 15
 key ArrowRight 1
-frames 46
-key ArrowUp 1
-frames 39
+frames 14
+key ArrowDown 1
+frames 14
 key ArrowLeft 1
-frames 46
+frames 14
 key ArrowUp 1
-until 1596 =Garden cleared!
+frames 14
+key ArrowRight 1
+frames 15
+key ArrowDown 1
+frames 14
+key ArrowLeft 1
+frames 14
+key ArrowUp 1
+frames 14
+key ArrowRight 1
+frames 14
+key ArrowDown 1
+frames 15
+key ArrowLeft 1
+frames 14
+key ArrowUp 1
+frames 14
+key ArrowRight 1
+frames 14
+key ArrowDown 1
+frames 14
+key ArrowLeft 1
+frames 15
+key ArrowUp 1
+frames 14
+key ArrowRight 1
+frames 14
+key ArrowDown 1
+frames 14
+key ArrowLeft 1
+frames 14
+key ArrowUp 1
+until 1356 =The garden wins
 frames 20
-expect =1174
-expect 108 ticks ·
+expect =98
+expect 88 ticks ·
 save land-results

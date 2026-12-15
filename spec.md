@@ -9,7 +9,7 @@
 
 ## 0. Implementation on the StarHermit engine
 
-Serpent Quest is a StarHermit engine **script game** (`starhermit.txt`: `engine.api=1`, `engine.entry=native/main.ts`, `engine.version=1.55.0`, `engine.minor=55`, capabilities `platform`, `storage`, `clipboard`; `server=score-script.js`). The StarHermit client plays it natively; browsers open `launch=index.html`, the engine's web loader that `npm run package` writes with `starhermit-files.json` (never edit them; repackage after every change).
+Serpent Quest is a StarHermit engine **script game** (`starhermit.txt`: `engine.api=1`, `engine.entry=native/main.ts`, `engine.version=1.62.0`, `engine.minor=62`, capabilities `platform`, `storage`, `clipboard`; `server=score-script.js`). The StarHermit client plays it natively; browsers open `launch=index.html`, the engine's web loader that `npm run package` writes with `starhermit-files.json` (never edit them; repackage after every change).
 
 - **Rules and content** are plain ES modules shared with the node tests and unchanged in what they decide: `js/rules.js` (grid, serpent, food, rivals, commands, the tick, scoring, replay), `js/content.js` (five themes, 42 Journey stages, five lessons, six challenges, the Daily, practice), `js/rng.js`, `js/session.js` (countdown, fixed ticks on the host's clock — `advance(dtMs)` — undo, replay envelope, results), `js/progress.js` (the save model: progression / boards merges, the old cloud slot, the game's options), `js/i18n.js` + `js/locales/` + `js/sh-strings.js`.
 - **Client** (`native/*.ts`): `main.ts` (screen flow, modes, round lifecycle, results, achievements, local boards and garden spirits, input, the fixed-step clock, lifecycle), `screens.ts` (`starhermit:ui`), `render.ts` (`starhermit:scene`), `audio.ts`, `platform.ts`, `quality.ts`, `style.ts`, `i18n.ts`, `game.ts` (types for the JS modules). The procedural detail textures are baked once by `tools/bake-textures.mjs` (the old painters run in Chrome) into `assets/textures/` — per-pixel painting is far too slow in the native interpreter.
@@ -22,10 +22,32 @@ Serpent Quest is a StarHermit engine **script game** (`starhermit.txt`: `engine.
 | Steer up / down / left / right | ↑ W / ↓ S / ← A / → D | D-pad, left stick |
 | Pause / back (`pause`) | Escape, P | Start |
 | Undo — Practice (`undo`) | Z, Backspace | East (B) |
+| Boost — Practice (`boost`) | X | West (X) |
 | Hint (`hint`) | H | South (A) |
 | Reset camera (`camera_reset`) | C | Right stick press |
 
 Pointer: a click on a tile steers toward it (the larger axis), hovering shows the preview ring. Touch: a tap on a tile steers toward it, a swipe steers every 26 px of travel, and the on-screen pad (▲ ◀ ▶ ▼) and Hint / Undo / Pause sit in the thumb tray (mirrored when Left-handed controls is on). The playfield is a named target describing the arena (length, heading, head cell, food, hunters) for screen readers, refreshed at most once a second. Menus: Tab / arrows / the D-pad move focus; Escape goes back.
+
+In a new Practice round, Boost becomes available at length five. Tap ⚡ in the steering pad or use the Boost binding. The next move spends two tail segments and drops pellets on the vacated cells. The following three moves use a shorter tick. Eating a trail pellet restores one segment without adding points, and another boost clears the previous trail. Boost is recorded in replays and can be rewound with Practice undo. Saved rounds retain their original rules.
+
+**Death mass.** A beaten small rival leaves a pellet on each cell it occupied. Eating a pellet grows the serpent by one segment without scoring as food and without spawning new food. Wall and self deaths drop nothing. Journey, Challenge, Daily and Practice rounds all have it.
+
+**Coil trap.** When the serpent's body, with the walls and obstacles, seals a small rival into a pen of at most 40 cells, the rival is eliminated: the usual 100 points plus a 50 coil bonus, one segment of growth, and its death mass. Big rivals cannot be coiled. The check runs each tick after the serpent moves.
+
+**Border rule.** Touching the outer wall (or a rock, or the serpent's own body) ends the round and leaves nothing behind; only a beaten rival leaves death mass.
+
+**Fleeing berries.** In Practice and the Monthly Event, some berries are pink sprites that step away from the serpent's head every second tick when it is within four cells. A sprite pays 20 points, and 60 when caught while a Boost is running.
+
+**Power-ups.** In Practice and the Monthly Event a power-up appears every 30 ticks while none is on the board: frost (blue) freezes every rival for 8 ticks, feast (gold) doubles food points for 12 ticks. A caption names the effect.
+
+**Playing styles.** Practice has a Playing style option earned by rounds played: Fighter (3 rounds; each rival beaten scores 50 more), Trickster (6 rounds; hunters move every second tick) and Builder (10 rounds; two extra starting segments and coils up to 80 cells). The setup card says how many rounds remain for the next style.
+
+**The Warden (Challenge).** A 14-segment boss hunter patrols the garden and chases the serpent only within eight cells. It is beaten only by sealing it in a coil of up to 120 cells, which scores 100 + 50 + 300 and leaves its whole body as death mass. The goal also needs one small rival.
+
+**Monthly Event.** A mode card plays Practice-like rules with one arena rule per UTC month, rotating: Swift Month (25% faster ticks), Double Feast (death mass grows twice as much), Crowded Garden (two more rivals) and Sprite Swarm (most berries flee). Unranked, no undo.
+
+**Duel.** Two players take turns on one device and the same garden (450 ticks, no undo or boost). Player 1 plays, the results screen asks to hand over, Player 2 plays the identical garden, and the longer final serpent wins (a tie is possible). Unranked; nothing is saved to the boards.
+
 
 ### Screens
 
@@ -33,7 +55,7 @@ Title (over the attract garden: Play, Modes, Daily, Journey & achievements, Lead
 
 ### Settings
 
-The runtime's Options own volumes and mute, graphics quality (Auto and levels, render scale, adaptive resolution, frame-rate limit), language, larger text, high contrast and reduced motion (the game follows `preferences().reducedMotion` and `ui.preferences().highContrast`); Settings links to them (**Open Options**, **Key bindings**). The game's own options are engine settings (device and account, same keys as the browser build): **Camera view** (angled / top-down), **Color palette** (standard, deuteranopia-, protanopia-, tritanopia-safe: the accent, danger and rival / food hues), **Left-handed controls**, **Haptics**, **Sound captions**, **Timing assistance** (25 % slower, rounds unranked). **Replay tutorials** clears the lesson marks.
+The runtime's Options own volumes and mute, graphics quality (Auto and Custom, render scale, adaptive resolution, frame-rate limit), language, larger text, high contrast and reduced motion (the game follows `preferences().reducedMotion` and `ui.preferences().highContrast`); Settings links to them (**Open Options**, **Key bindings**). The game's own options are engine settings (device and account, same keys as the browser build): **Camera view** (angled / top-down), **Color palette** (standard, deuteranopia-, protanopia-, tritanopia-safe: the accent, danger and rival / food hues), **Left-handed controls**, **Haptics**, **Sound captions**, **Timing assistance** (25 % slower, rounds unranked). **Replay tutorials** clears the lesson marks.
 
 ### Graphics per quality tier
 
@@ -321,4 +343,4 @@ Higher graphics tiers use native per-object motion blur for moving pieces and ef
 
 On engine 1.53.0 and later, browser play through WebGL 2 compiles a frame's shader programs together and holds that frame until they are linked, blends skinned meshes in one pass, reuses the window pass's depth, and uses a hardware WebGL 2 context when WebGPU's adapter is software.
 
-On engine 1.55.0 (host API minor 55), slow devices get the engine's resolution and quality budget at the lowest graphics levels.
+On engine 1.62.0 (host API minor 62), slow devices get the engine's resolution budget and steadier launch detection. The engine handles Auto and Custom graphics and times WebGPU work for Auto on supported browsers.

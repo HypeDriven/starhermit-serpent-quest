@@ -8,6 +8,7 @@ import {
   validateAllContent, toRulesConfig, PRACTICE_DIFFICULTIES, contentHash,
 } from '../js/content.js';
 import { hashString, seedFromString } from '../js/rng.js';
+import { GameSession } from '../js/session.js';
 import { validateScoreClaim } from '../server.js';
 let passed = 0, failed = 0;
 const failures = [];
@@ -237,6 +238,97 @@ test('big rival contact is fatal; small rival is prey', () => {
   ok(s2.snake.alive);
 });
 
+test('death mass: a beaten rival leaves a pile of pellets that grow the eater', () => {
+  const cfg = (mechanics) => baseConfig({
+    food: { count: 0, goldenChance: 0 }, goals: [],
+    rivals: [{ tier: 'small', length: 3, x: 6, y: 3 }], mechanics,
+  });
+  // Off by default: nothing dropped.
+  eq(step(createGame(cfg({})), 3).food, []);
+
+  let s = createGame(cfg({ deathMass: true }));
+  s = step(s, 3);
+  eq(s.stats.rivalsDefeated, 1);
+  eq(s.score.rivals, 100);
+  const mass = s.food.filter((f) => f.kind === 'mass');
+  ok(mass.length >= 1 && mass.length <= 3, 'pile left where it died');
+  ok(!mass.some((f) => s.snake.body.some((c) => c.x === f.x && c.y === f.y)), 'no pellet under the serpent');
+  eq(s.stats.foodEaten, 0, 'mass is not regular food');
+
+  // Eating a pellet grows the serpent without scoring food or spawning more.
+  const t = createGame(cfg({ deathMass: true }));
+  t.rivals[0].alive = false;
+  t.food.push({ x: 6, y: 5, kind: 'mass' });
+  const e = advanceTick(t).state;
+  eq(e.snake.growPending, 1);
+  eq(e.score.food, 0);
+  eq(e.food, []);
+
+  // A wall death drops nothing.
+  const w = step(createGame(baseConfig({ start: { x: 0, y: 0, dir: 'left', length: 3 }, mechanics: { deathMass: true } })));
+  eq(w.terminalReason, 'crashed-wall');
+  eq(w.food.filter((f) => f.kind === 'mass'), []);
+});
+
+test('coil trap: sealing a small rival inside the serpent eliminates it', () => {
+  const ring = [[6, 4], [5, 4], [4, 4], [4, 5], [4, 6], [5, 6], [6, 6], [6, 5]].map(([x, y]) => ({ x, y }));
+  const make = (mechanics) => {
+    const s = createGame(baseConfig({
+      food: { count: 0, goldenChance: 0 }, goals: [],
+      start: { x: 6, y: 4, dir: 'right', length: 3 },
+      rivals: [{ tier: 'small', length: 1, x: 5, y: 5 }], mechanics,
+    }));
+    s.snake.body = ring.map((c) => ({ ...c }));
+    s.snake.dir = 'right';
+    s.snake.growPending = 1;
+    return s;
+  };
+  const off = advanceTick(make({})).state;
+  eq(off.stats.rivalsDefeated, 0);
+  const r = advanceTick(make({ coil: true, deathMass: true }));
+  eq(r.state.stats.rivalsDefeated, 1);
+  eq(r.state.score.rivals, 150);
+  ok(r.events.some((e) => e.type === 'coil'), 'coil event');
+  ok(r.state.food.some((f) => f.kind === 'mass'), 'death mass dropped');
+  // An open ring (no seal) does nothing.
+  const open = make({ coil: true });
+  open.snake.body.splice(3, 1);
+  eq(advanceTick(open).state.stats.rivalsDefeated, 0);
+});
+
+test('fleeing pellets, powerups, boss, tactics, monthly rules', () => {
+  const mk = (mechanics, over = {}) => createGame(baseConfig({ food: { count: 0, goldenChance: 0 }, goals: [], mechanics, ...over }));
+  // A sprite flees the head; eating one while boosting pays triple.
+  let s = mk({ fleeing: true });
+  s.food.push({ x: 6, y: 3, kind: 'sprite' });
+  const m = advanceTick(advanceTick(s).state).state;
+  ok(m.food.some((f) => f.kind === 'sprite' && f.y <= 3), 'sprite exists');
+  const e = mk({ fleeing: true, allowBoost: true });
+  e.snake.boost.ticks = 2;
+  e.food.push({ x: 6, y: 5, kind: 'sprite' });
+  eq(advanceTick(e).state.score.food, 60);
+  // Frost freezes rivals; feast doubles food.
+  const f = mk({ powerups: true }, { rivals: [{ tier: 'big', length: 3, x: 2, y: 2 }] });
+  f.food.push({ x: 6, y: 5, kind: 'frost' });
+  const f1 = advanceTick(f).state;
+  eq(f1.effects.frost, 8);
+  const before = JSON.stringify(f1.rivals[0].body);
+  eq(JSON.stringify(advanceTick(f1).state.rivals[0].body), before);
+  const g = mk({ powerups: true });
+  g.food.push({ x: 6, y: 5, kind: 'feast' }, { x: 6, y: 4, kind: 'berry' });
+  eq(advanceTick(advanceTick(g).state).state.score.food, 20);
+  // Tactics: fighter bonus, builder length, monthly double mass.
+  eq(createGame(baseConfig({ mechanics: { tactic: 'builder' } })).snake.body.length, 5);
+  const dm = mk({ rule: 'double-mass' });
+  dm.food.push({ x: 6, y: 5, kind: 'mass' });
+  eq(advanceTick(dm).state.snake.growPending, 2);
+  // Boss: a flagged hunter coiled in a larger pen is beaten for the bonus.
+  const b = mk({ coil: true }, { rivals: [{ tier: 'big', length: 1, x: 5, y: 5, boss: true }] });
+  b.snake.body = [[6, 4], [5, 4], [4, 4], [4, 5], [4, 6], [5, 6], [6, 6], [6, 5]].map(([x, y]) => ({ x, y }));
+  b.snake.dir = 'right'; b.snake.growPending = 1;
+  eq(advanceTick(b).state.score.rivals, 100 + 50 + 300);
+});
+
 // --- Determinism, serialization, replay -------------------------------------
 
 test('serialization round-trips and hashes are stable', () => {
@@ -395,6 +487,50 @@ test('golden: easy stage 1 is winnable by a scripted path', () => {
   eq(s.terminalReason, 'objective-complete');
   const replayed = runReplay(cfg, commands);
   eq(hashState(replayed.state), hashState(s), 'golden session replays exactly');
+});
+
+test('Practice boost spends two segments, leaves pellets, and replays and rewinds at the right speed', () => {
+  const config = baseConfig({ start: { x: 6, y: 6, dir: 'up', length: 5 }, food: { count: 0 },
+    goals: [], maxTicks: 7, mechanics: { allowBoost: true, allowUndo: true } });
+  const session = new GameSession({ config });
+  session.start(0);
+  session.advance(0);
+  const initialHash = hashState(session.state);
+  ok(session.dispatchCommand({ type: 'boost' }).ok);
+  ok(!session.dispatchCommand({ type: 'boost' }).ok, 'one boost at a time');
+  eq(session.tickMs, 140, 'activation waits for the next tick');
+  session.advance(140);
+  eq(session.state.snake.body.length, 3);
+  eq(session.state.food, [{ x: 6, y: 9, kind: 'trail' }, { x: 6, y: 10, kind: 'trail' }]);
+  eq(session.tickMs, 91);
+  session.advance(91);
+  ok(session.undo());
+  eq(hashState(session.state), initialHash);
+  eq(session.replay.commands, []);
+  eq(session.elapsedMs, 0);
+
+  session.dispatchCommand({ type: 'boost' });
+  const saved = GameSession.fromSnapshot({ config }, serializeState(session.state), structuredClone(session.replay));
+  saved.start(0);
+  saved.advance(0);
+  saved.advance(140 + 3 * 91);
+  eq(saved.state.tick, 4);
+  eq(saved.tickMs, 140, 'normal speed after three fast ticks');
+  saved.dispatch('left');
+  saved.advance(3 * 140);
+  eq(runReplay(config, saved.replay.commands).finalHash, saved.replay.result.finalHash);
+});
+
+test('a pre-boost Practice save still resumes and resolves with its original rules', () => {
+  const config = baseConfig({ food: { count: 0 }, goals: [], maxTicks: 3, mechanics: { allowUndo: true } });
+  const initial = createGame(config);
+  const snapshot = step(initial);
+  const session = GameSession.fromSnapshot({ config }, serializeState(snapshot));
+  session.start(0);
+  session.advance(0);
+  ok(!session.canBoost());
+  session.advance(2 * config.tickMs);
+  eq(session.replay.result.finalHash, runReplay(config, []).finalHash);
 });
 
 test('golden hashes: pinned deterministic outcomes', () => {

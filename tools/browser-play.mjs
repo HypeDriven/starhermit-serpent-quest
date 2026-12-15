@@ -4,9 +4,9 @@
 // (DPR 3) and a phone held sideways (DPR 3): on the desktop Journey stage 1
 // is steered by keys, a tile is hovered and clicked, the hint shown (H) and
 // the round paused (Escape) and left, then the Leaderboards and Settings
-// open; on the phone lesson 1 is steered on the on-screen pad by finger (CDP
-// touch events) to its results, then a Practice round is swiped and paused
-// from the tray; sideways a round takes a Hint from the tray and pauses.
+// open; on the phone lesson 1 is steered with pad taps and a board swipe
+// (CDP touch events) to its results, then a Practice round is swiped and
+// paused from the tray; sideways a round takes a Hint and pauses in play.
 // Widgets are found through the page's accessibility mirror of the engine's
 // UI. Screenshots of each step go to --shots. Fails on console errors or
 // warnings, the runtime's error screen, or a view that does not finish.
@@ -22,6 +22,7 @@ const opt = (name, def) => { const i = args.indexOf(name); return i >= 0 ? args[
 const shots = opt('--shots', null);
 
 function findPlaywright() {
+  try { return createRequire(import.meta.url)('playwright-core'); } catch { /* Also support a sibling game's install. */ }
   const roots = [dir, resolve(dir, '..'), ...readdirSync(resolve(dir, '..')).map((d) => resolve(dir, '..', d))];
   for (const r of roots) {
     const p = join(r, 'node_modules', 'playwright-core');
@@ -44,7 +45,7 @@ const server = createServer((req, res) => {
   res.writeHead(200, { 'content-type': types[extname(file)] ?? 'application/octet-stream' }).end(readFileSync(file));
 });
 await new Promise((r) => server.listen(0, '127.0.0.1', r));
-const url = `http://127.0.0.1:${server.address().port}/`;
+const url = `http://127.0.0.1:${server.address().port}/${process.env.SERPENT_TEST_QUERY || ''}`;
 
 const ONLY = process.env.VIEW;
 const views = [
@@ -77,7 +78,7 @@ for (const v of views.filter((x) => !ONLY || x.name === ONLY)) {
   /** A press on a widget (or a table target): the mouse on the desktop, a finger on the phones. */
   const press = async (name) => {
     const el = find(name);
-    await el.waitFor({ timeout: 15000 });
+    await el.waitFor({ timeout: 15000 }).catch(() => { throw new Error(`Control did not appear: ${name}`); });
     const b = await el.boundingBox();
     const x = b.x + b.width / 2, y = b.y + b.height / 2;
     if (cdp) {
@@ -111,18 +112,20 @@ for (const v of views.filter((x) => !ONLY || x.name === ONLY)) {
     await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
   };
   /** A quick finger tap (or click) at a box found earlier: lookups and DPR-3 screenshots take longer than a tick. */
-  const tapBox = async (b) => {
+  const tapBox = async (b, settle = 150) => {
     const x = b.x + b.width / 2, y = b.y + b.height / 2;
     if (cdp) {
       await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y, id: 1 }] });
       await page.waitForTimeout(60);
       await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
     } else await page.mouse.click(x, y);
-    await page.waitForTimeout(150);
+    await page.waitForTimeout(settle);
   };
   const go = async () => { await page.getByText('Go!', { exact: true }).first().waitFor({ timeout: 30000 }); await page.waitForTimeout(300); };
   let reached = false;
   try {
+    // The loader can report "running" before Chromium presents its first arena frame.
+    await find('Modes').waitFor({ timeout: 90000 }).catch(() => { throw new Error('Title did not draw its Modes control'); });
     await shot('title');
     if (v.name === 'desktop') {
       await press('▶ Play');
@@ -157,16 +160,14 @@ for (const v of views.filter((x) => !ONLY || x.name === ONLY)) {
       await press('Lesson 1: Steering');
       // the pad's boxes during the countdown, then quick finger taps (lookups and DPR-3 screenshots take longer than a tick)
       const boxes = [];
-      for (const d of ['Steer left', 'Steer up', 'Steer right']) boxes.push(await find(d).boundingBox());
+      for (const d of ['Steer left', 'Steer right']) boxes.push(await find(d).boundingBox());
       await go();
-      for (const b of boxes) {
-        const x = b.x + b.width / 2, y = b.y + b.height / 2;
-        await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y, id: 1 }] });
-        await page.waitForTimeout(60);
-        await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
-        await page.waitForTimeout(250);
-      }
+      await tapBox(boxes[0], 250);
+      await swipe(0, -42);
+      await page.waitForTimeout(200);
+      await tapBox(boxes[1], 250);
       await page.getByText('Lesson complete!').first().waitFor({ timeout: 30000 });
+      await page.getByText(/Lesson target met/).first().waitFor({ timeout: 15000 });
       await page.waitForTimeout(600);
       await shot('lesson-results');
       await press('Leave');
@@ -182,8 +183,10 @@ for (const v of views.filter((x) => !ONLY || x.name === ONLY)) {
       await go();
       await swipe(-120, 0);
       await page.waitForTimeout(300);
-      await swipe(0, -120);
-      await shot('swiped');
+      await tapBox(pauseBox);
+      await find('Resume').waitFor({ timeout: 15000 });
+      await page.getByText(/Score \d+ · length \d+ · tick [1-9]/).first().waitFor({ timeout: 10000 });
+      await shot('swiped-and-paused');
     } else {
       await press('▶ Play');
       await press('Start round');
@@ -197,10 +200,16 @@ for (const v of views.filter((x) => !ONLY || x.name === ONLY)) {
       await press('Resume');
       await go();
       await tapBox(hintBox);
-      await shot('hint');
+      await tapBox(pauseBox);
+      await find('Resume').waitFor({ timeout: 15000 });
+      await page.getByText(/Score \d+ · length \d+ · tick [1-9]/).first().waitFor({ timeout: 10000 });
+      await shot('hint-and-paused');
     }
     reached = true;
-  } catch (e) { problems.push(`play: ${String(e.message || e).split('\n')[0]}`); await shot('failed'); }
+  } catch (e) {
+    problems.push(`play: ${String(e.message || e).split('\n')[0]}`);
+    await shot('failed').catch((error) => problems.push(`failure screenshot: ${String(error.message || error).split('\n')[0]}`));
+  }
   const state = await page.evaluate(() => document.documentElement.dataset.starhermit ?? '');
   const ok = started && state === 'running' && problems.length === 0 && reached;
   failed ||= !ok;

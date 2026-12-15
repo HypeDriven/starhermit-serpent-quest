@@ -18,7 +18,21 @@ export const DIR_NAMES = ['up', 'down', 'left', 'right'];
 export const FOOD_KINDS = {
   berry: { value: 10, grow: 1 },
   golden: { value: 50, grow: 2 },
+  sprite: { value: 20, grow: 1 }, // fleeing pellet; triple when caught while boosting
 };
+
+const BOOST_COST = 2;
+const BOOST_TICKS = 3;
+const DEATH_MASS_GROW = 1;
+const COIL_MAX_CELLS = 40; // largest pen a coil may close around a rival
+const COIL_BONUS = 50;
+const BOSS_COIL_MAX_CELLS = 120;
+const BOSS_BONUS = 300;
+const FIGHTER_BONUS = 50;
+const FROST_TICKS = 8;
+const FEAST_TICKS = 12;
+const POWER_EVERY = 30;
+const POWER_KINDS = ['frost', 'feast'];
 
 export const SCORE = {
   GROWTH_PER_SEGMENT: 5,
@@ -51,7 +65,7 @@ const TERMINAL_REASONS = new Set([
 //   obstacles: [{x,y}],                   // materialized by content module
 //   goals: [{ kind:'food'|'length'|'rivals'|'survive'|'score', count }],
 //   tickMs, parTicks?, maxTicks?, moveLimit?,
-//   mechanics: { allowUndo?, rivalsEatFood? },
+//   mechanics: { allowUndo?, rivalsEatFood?, allowBoost?, deathMass?, coil?, fleeing?, powerups?, tactic?, rule? },
 // }
 export function createGame(config) {
   validateConfig(config);
@@ -62,7 +76,8 @@ export function createGame(config) {
   const start = config.start;
   const body = [];
   const d = DIRS[start.dir];
-  for (let i = 0; i < start.length; i++) {
+  const startLength = start.length + (config.mechanics?.tactic === 'builder' ? 2 : 0);
+  for (let i = 0; i < startLength; i++) {
     body.push({ x: start.x - d.x * i, y: start.y - d.y * i });
   }
   for (const c of body) occ.add(cellKey(c));
@@ -76,7 +91,7 @@ export function createGame(config) {
       rbody.push(clampCell({ x: pos.x - rd.x * k, y: pos.y - rd.y * k }, config.grid));
     }
     for (const c of rbody) occ.add(cellKey(c));
-    return { id: 'r' + i, tier: r.tier, dir: rdir, body: rbody, alive: true, growPending: 0 };
+    return { id: 'r' + i, tier: r.tier, dir: rdir, body: rbody, alive: true, growPending: 0, ...(r.boss ? { boss: true } : {}) };
   });
 
   const state = {
@@ -117,6 +132,8 @@ export function createGame(config) {
     },
   };
 
+  if (state.config.mechanics.powerups) state.effects = { frost: 0, feast: 0 };
+  if (state.config.mechanics.allowBoost) state.snake.boost = { queued: false, ticks: 0, regrow: 0 };
   for (let i = 0; i < state.config.foodCount; i++) spawnFood(state);
   updateGoals(state);
   return state;
@@ -189,7 +206,8 @@ function spawnFood(state) {
   const cell = findFreeCell(rng, state.grid, occ);
   state.rngState = rng.state;
   if (!cell) return false;
-  const kind = rulesRngFresh(state) < state.config.goldenChance ? 'golden' : 'berry';
+  let kind = rulesRngFresh(state) < state.config.goldenChance ? 'golden' : 'berry';
+  if (state.config.mechanics.fleeing && kind === 'berry' && rulesRngFresh(state) < (state.config.mechanics.rule === 'sprites' ? 0.7 : 0.3)) kind = 'sprite';
   state.food.push({ x: cell.x, y: cell.y, kind });
   return true;
 }
@@ -240,12 +258,16 @@ export function getSafeTurns(state) {
   });
 }
 
+function isGrowing(snake) {
+  return snake.growPending > 0 || (snake.boost?.regrow || 0) > 0;
+}
+
 function isLethalCell(state, cell) {
   if (cell.x < 0 || cell.y < 0 || cell.x >= state.grid.w || cell.y >= state.grid.h) return true;
   const k = cellKey(cell);
   for (const c of state.obstacles) if (cellKey(c) === k) return true;
   const body = state.snake.body;
-  const tailVacates = state.snake.growPending <= 0;
+  const tailVacates = !isGrowing(state.snake);
   const limit = tailVacates ? body.length - 1 : body.length;
   for (let i = 0; i < limit; i++) if (cellKey(body[i]) === k) return true;
   for (const r of state.rivals) {
@@ -263,6 +285,12 @@ export function applyCommand(state, command) {
   if (!command || typeof command !== 'object') {
     return { state, events: [], error: { code: 'malformed', reason: 'Command is not an object.' } };
   }
+  if (command.type === 'boost') {
+    if (!canBoost(state)) return { state, events: [], error: { code: 'boost-unavailable' } };
+    const next = cloneState(state);
+    next.snake.boost.queued = true;
+    return { state: next, events: [], error: null };
+  }
   if (command.type === 'turn') {
     const err = turnError(state, command.dir, state.snake.dir);
     if (err) {
@@ -278,6 +306,11 @@ export function applyCommand(state, command) {
   return { state, events: [], error: { code: 'unknown-command', reason: 'Unknown command type.' } };
 }
 
+export function canBoost(state) {
+  const { boost, body } = state.snake;
+  return state.status === 'active' && !!boost && !boost.queued && boost.ticks === 0 && body.length >= 3 + BOOST_COST;
+}
+
 // ---------------------------------------------------------------------------
 // Simulation tick — the only place state advances.
 // ---------------------------------------------------------------------------
@@ -289,6 +322,20 @@ export function advanceTick(prev) {
   state.tick += 1;
 
   const snake = state.snake;
+  const boost = snake.boost;
+  const fx = state.effects;
+  const frozen = !!fx && fx.frost > 0;
+  if (fx) { if (fx.frost > 0) fx.frost -= 1; if (fx.feast > 0) fx.feast -= 1; }
+  let shed;
+  if (boost?.queued) {
+    boost.queued = false;
+    boost.ticks = BOOST_TICKS;
+    shed = snake.body.splice(-BOOST_COST);
+    state.food = state.food.filter((food) => food.kind !== 'trail');
+    events.push({ type: 'boost', cell: { ...snake.body[0] } });
+  } else if (boost?.ticks > 0) {
+    boost.ticks -= 1;
+  }
 
   // 1. Commit queued turn (validated again against the current direction).
   if (snake.queuedDir) {
@@ -309,7 +356,7 @@ export function advanceTick(prev) {
   if (state.obstacles.some((c) => cellKey(c) === tKey)) {
     return terminate(state, events, 'lost', 'crashed-obstacle', target);
   }
-  const tailVacates = snake.growPending <= 0;
+  const tailVacates = !isGrowing(snake);
   const selfLimit = tailVacates ? snake.body.length - 1 : snake.body.length;
   for (let i = 0; i < selfLimit; i++) {
     if (cellKey(snake.body[i]) === tKey) {
@@ -325,10 +372,12 @@ export function advanceTick(prev) {
 
   // Small rivals are prey: entering any of their cells defeats them.
   const prey = state.rivals.find((r) => r.alive && r.tier === 'small' && r.body.some((c) => cellKey(c) === tKey));
+  let pendingMass = null;
   if (prey) {
     prey.alive = false;
+    pendingMass = prey;
     snake.growPending += 1;
-    state.score.rivals += SCORE.RIVAL_DEFEAT;
+    state.score.rivals += SCORE.RIVAL_DEFEAT + fighterBonus(state);
     state.stats.rivalsDefeated += 1;
     events.push({ type: 'rival-defeated', id: prey.id, cell: { ...target } });
   }
@@ -338,6 +387,9 @@ export function advanceTick(prev) {
   if (snake.growPending > 0) {
     snake.growPending -= 1;
     state.score.growth += SCORE.GROWTH_PER_SEGMENT;
+    events.push({ type: 'grow', length: snake.body.length });
+  } else if (boost?.regrow > 0) {
+    boost.regrow -= 1;
     events.push({ type: 'grow', length: snake.body.length });
   } else {
     snake.body.pop();
@@ -349,19 +401,44 @@ export function advanceTick(prev) {
   if (foodIdx >= 0) {
     const food = state.food[foodIdx];
     state.food.splice(foodIdx, 1);
-    const def = FOOD_KINDS[food.kind] || FOOD_KINDS.berry;
-    state.score.food += def.value;
-    snake.growPending += def.grow;
-    state.stats.foodEaten += 1;
     events.push({ type: 'eat', kind: food.kind, cell: { ...food } });
-    spawnFood(state);
-    events.push({ type: 'food-spawned' });
+    if (food.kind === 'trail') {
+      boost.regrow += 1;
+    } else if (food.kind === 'mass') {
+      snake.growPending += state.config.mechanics.rule === 'double-mass' ? 2 * DEATH_MASS_GROW : DEATH_MASS_GROW; // dropped by a beaten rival; not regular food
+    } else if (POWER_KINDS.includes(food.kind)) {
+      fx[food.kind] = food.kind === 'frost' ? FROST_TICKS : FEAST_TICKS;
+      events.push({ type: 'power', kind: food.kind, cell: { x: food.x, y: food.y } });
+    } else {
+      const def = FOOD_KINDS[food.kind] || FOOD_KINDS.berry;
+      let value = def.value;
+      if (food.kind === 'sprite' && boost?.ticks > 0) value *= 3;
+      if (fx?.feast > 0) value *= 2;
+      state.score.food += value;
+      snake.growPending += def.grow;
+      state.stats.foodEaten += 1;
+      spawnFood(state);
+      events.push({ type: 'food-spawned' });
+    }
   }
+  if (pendingMass) dropDeathMass(state, pendingMass, events);
+  if (shed) {
+    const occupied = occupiedSet(state, { includeFood: true });
+    for (const cell of shed) {
+      if (!occupied.has(cellKey(cell))) state.food.push({ ...cell, kind: 'trail' });
+    }
+  }
+
+  if (state.config.mechanics.coil) coilRivals(state, events);
+  if (state.config.mechanics.fleeing) moveSprites(state);
+  if (fx) spawnPower(state);
 
   // 5. Move rivals (big every tick, small every second tick).
   for (const r of state.rivals) {
     if (!r.alive) continue;
     if (r.tier === 'small' && state.tick % 2 !== 0) continue;
+    if (frozen) continue;
+    if (r.tier === 'big' && !r.boss && state.config.mechanics.tactic === 'trickster' && state.tick % 2 !== 0) continue;
     const res = moveRival(state, r);
     if (res.killedPlayer) {
       return terminate(state, events, 'lost', 'eaten-by-rival', { ...r.body[0] });
@@ -371,6 +448,7 @@ export function advanceTick(prev) {
       state.score.rivals += SCORE.RIVAL_DEFEAT;
       state.stats.rivalsDefeated += 1;
       events.push({ type: 'rival-defeated', id: r.id, cell: { ...r.body[0] } });
+      dropDeathMass(state, r, events);
     }
     if (res.ateFood) events.push({ type: 'rival-ate', id: r.id });
   }
@@ -393,6 +471,103 @@ export function advanceTick(prev) {
 
   finalizeScore(state);
   return { state, events };
+}
+
+// Death mass: a beaten rival leaves one pellet on each cell it occupied
+// (when the mechanic is on). Cells already holding the serpent, an obstacle,
+// another rival or food are skipped. Only beaten rivals drop mass; wall and
+// other deaths of the player never do.
+function dropDeathMass(state, rival, events) {
+  if (!state.config.mechanics.deathMass) return;
+  const occupied = occupiedSet(state, { includeFood: true });
+  const cells = [];
+  for (const c of rival.body) {
+    const k = cellKey(c);
+    if (occupied.has(k)) continue;
+    occupied.add(k);
+    state.food.push({ x: c.x, y: c.y, kind: 'mass' });
+    cells.push({ x: c.x, y: c.y });
+  }
+  if (cells.length) events.push({ type: 'death-mass', id: rival.id, cells });
+}
+
+// Coil trap: a small rival whose reachable region is sealed by the serpent's
+// body (with the walls and obstacles) in a pen of at most COIL_MAX_CELLS cells
+// is eliminated, scoring the defeat plus a bonus and dropping death mass.
+function coilRivals(state, events) {
+  const { w, h } = state.grid;
+  const bodyKeys = new Set(state.snake.body.map(cellKey));
+  const blocked = new Set(bodyKeys);
+  for (const c of state.obstacles) blocked.add(cellKey(c));
+  for (const r of state.rivals) {
+    if (!r.alive || (r.tier !== 'small' && !r.boss)) continue;
+    if (r.body.some((c) => blocked.has(cellKey(c)))) continue;
+    const seen = new Set();
+    const queue = [];
+    for (const c of r.body) { seen.add(cellKey(c)); queue.push(c); }
+    const cap = r.boss ? BOSS_COIL_MAX_CELLS : state.config.mechanics.tactic === 'builder' ? 2 * COIL_MAX_CELLS : COIL_MAX_CELLS;
+    let sealed = true;
+    let touchesBody = false;
+    for (let i = 0; i < queue.length && sealed; i++) {
+      const c = queue[i];
+      for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+        const n = { x: c.x + dx, y: c.y + dy };
+        if (n.x < 0 || n.y < 0 || n.x >= w || n.y >= h) continue;
+        const k = cellKey(n);
+        if (bodyKeys.has(k)) { touchesBody = true; continue; }
+        if (blocked.has(k) || seen.has(k)) continue;
+        seen.add(k);
+        queue.push(n);
+        if (seen.size > cap) { sealed = false; break; }
+      }
+    }
+    if (!sealed || !touchesBody) continue;
+    r.alive = false;
+    state.snake.growPending += 1;
+    state.score.rivals += SCORE.RIVAL_DEFEAT + COIL_BONUS + fighterBonus(state) + (r.boss ? BOSS_BONUS : 0);
+    state.stats.rivalsDefeated += 1;
+    events.push({ type: 'rival-defeated', id: r.id, cell: { ...r.body[0] } });
+    events.push({ type: 'coil', id: r.id, cells: seen.size });
+    dropDeathMass(state, r, events);
+  }
+}
+
+function fighterBonus(state) {
+  return state.config.mechanics.tactic === 'fighter' ? FIGHTER_BONUS : 0;
+}
+
+// Fleeing pellets: every second tick a sprite steps to the free neighbour
+// farthest from the serpent's head when the head is within four cells.
+function moveSprites(state) {
+  if (state.tick % 2 !== 0) return;
+  const head = state.snake.body[0];
+  const occupied = occupiedSet(state, { includeFood: true });
+  for (const f of state.food) {
+    if (f.kind !== 'sprite') continue;
+    const d0 = Math.abs(f.x - head.x) + Math.abs(f.y - head.y);
+    if (d0 > 4) continue;
+    let best = null;
+    let bestD = d0;
+    for (const name of DIR_NAMES) {
+      const n = { x: f.x + DIRS[name].x, y: f.y + DIRS[name].y };
+      if (n.x < 0 || n.y < 0 || n.x >= state.grid.w || n.y >= state.grid.h || occupied.has(cellKey(n))) continue;
+      const d = Math.abs(n.x - head.x) + Math.abs(n.y - head.y);
+      if (d > bestD) { best = n; bestD = d; }
+    }
+    if (best) { occupied.delete(cellKey(f)); f.x = best.x; f.y = best.y; occupied.add(cellKey(best)); }
+  }
+}
+
+// Power pickups (frost freezes rivals, feast doubles food) appear every
+// POWER_EVERY ticks while none is on the board.
+function spawnPower(state) {
+  if (state.tick % POWER_EVERY !== 0) return;
+  if (state.food.some((f) => POWER_KINDS.includes(f.kind))) return;
+  const rng = rulesRng(state);
+  const cell = findFreeCell(rng, state.grid, occupiedSet(state, { includeFood: true }));
+  const kind = POWER_KINDS[nextInt(rng, POWER_KINDS.length)];
+  state.rngState = rng.state;
+  if (cell) state.food.push({ x: cell.x, y: cell.y, kind });
 }
 
 function moveRival(state, r) {
@@ -419,7 +594,12 @@ function moveRival(state, r) {
 
   const dist = (c) => Math.abs(c.x - playerHead.x) + Math.abs(c.y - playerHead.y);
   let chosen;
-  if (r.tier === 'big') {
+  if (r.boss && dist(r.body[0]) > 8) {
+    // The boss patrols: it wanders until the serpent comes within eight cells.
+    const rb = rulesRng(state);
+    chosen = options.find((o) => o.name === r.dir && nextInt(rb, 4) > 0) || options[nextInt(rb, options.length)];
+    state.rngState = rb.state;
+  } else if (r.tier === 'big') {
     options.sort((a, b) => dist(a.cell) - dist(b.cell));
     const best = dist(options[0].cell);
     const ties = options.filter((o) => dist(o.cell) === best);
@@ -461,10 +641,10 @@ function moveRival(state, r) {
   if (r.tier === 'small') {
     const fi = state.food.findIndex((f) => cellKey(f) === cellKey(chosen.cell));
     if (fi >= 0) {
-      state.food.splice(fi, 1);
+      const [food] = state.food.splice(fi, 1);
       r.growPending += 1;
       if (r.body.length >= 8) r.tier = 'big'; // a well-fed rival becomes a threat
-      spawnFood(state);
+      if (food.kind === 'berry' || food.kind === 'golden' || food.kind === 'sprite') spawnFood(state);
       res.ateFood = true;
     }
   }
@@ -530,7 +710,7 @@ export function hashState(state) {
 }
 
 // Deterministic replay: same version + seed + commands => identical hashes.
-// commands: [{ tick, id?, type:'turn', dir }] applied before the matching tick advances.
+// Turn and boost commands are applied before the matching tick advances.
 export function runReplay(config, commands) {
   let state = createGame(config);
   const sorted = [...commands].sort((a, b) => a.tick - b.tick);

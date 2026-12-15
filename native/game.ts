@@ -14,26 +14,28 @@ import * as progress from "../js/progress.js";
 export type Dir = "up" | "down" | "left" | "right";
 export interface Cell { x: number; y: number }
 export interface Rival { id: string; tier: "small" | "big"; dir: Dir; body: Cell[]; alive: boolean; growPending: number }
-export interface Food extends Cell { kind: "berry" | "golden" }
+export interface Food extends Cell { kind: "berry" | "golden" | "trail" | "mass" | "sprite" | "frost" | "feast" }
+export type Command = { type: "turn"; dir: Dir } | { type: "boost" };
+interface Mechanics { allowUndo?: boolean; allowBoost?: boolean; deathMass?: boolean; coil?: boolean }
 export interface Goal { kind: string; count: number; progress: number; done: boolean }
 export interface Score { food: number; growth: number; rivals: number; survival: number; objective: number; total: number }
 export interface State {
   version: number; seed: number; tick: number; rngState: number; grid: { w: number; h: number };
-  snake: { dir: Dir; queuedDir: Dir | null; body: Cell[]; growPending: number; alive: boolean };
+  snake: { dir: Dir; queuedDir: Dir | null; body: Cell[]; growPending: number; alive: boolean; boost?: { queued: boolean; ticks: number; regrow: number } };
   food: Food[]; rivals: Rival[]; obstacles: Cell[]; goals: Goal[]; score: Score;
   stats: { invalidActions: number; commands: number; foodEaten: number; rivalsDefeated: number; maxLength: number };
   status: "active" | "won" | "lost"; terminalReason: string | null;
-  config: { tickMs: number; parTicks: number; maxTicks: number; moveLimit: number; goldenChance: number; foodCount: number; mechanics: { allowUndo?: boolean } };
+  config: { tickMs: number; parTicks: number; maxTicks: number; moveLimit: number; goldenChance: number; foodCount: number; mechanics: Mechanics };
 }
 export interface RulesConfig {
   seed: number; grid: { w: number; h: number }; start: { x: number; y: number; dir: Dir; length: number };
   food: { count: number; goldenChance: number }; rivals: { tier: string; length: number }[]; obstacles: Cell[];
-  goals: { kind: string; count: number }[]; tickMs: number; parTicks: number; maxTicks: number; moveLimit: number; mechanics: { allowUndo?: boolean };
+  goals: { kind: string; count: number }[]; tickMs: number; parTicks: number; maxTicks: number; moveLimit: number; mechanics: Mechanics;
 }
 export interface Descriptor {
   id: string; name?: string; seed: number; grid: { w: number; h: number }; themeId: string; tickMs: number;
   goals: { kind: string; count: number }[]; rivals?: { tier: string; length: number }[]; moveLimit?: number; maxTicks?: number; parTicks?: number;
-  mechanics?: { allowUndo?: boolean }; rulesetId?: string; day?: string; kind?: string; index?: number; teaches?: string | null; desc?: string;
+  mechanics?: Mechanics; rulesetId?: string; day?: string; kind?: string; index?: number; teaches?: string | null; desc?: string;
   [k: string]: unknown;
 }
 export interface Theme {
@@ -44,7 +46,7 @@ export interface Theme {
 export interface Tutorial { id: string; name: string; text: string; require: { action?: string; event?: string; goal?: boolean; count?: number }; config: Record<string, unknown> }
 export interface Challenge extends Descriptor { desc: string }
 export interface GameEvent { type: string; value?: number; dir?: Dir; kind?: string; cell?: Cell; reason?: string; code?: string; results?: Results; id?: string; length?: number }
-export interface Replay { commands: { tick: number; id?: string; type: string; dir: Dir }[]; result: unknown; [k: string]: unknown }
+export interface Replay { commands: (Command & { tick: number; id?: string })[]; result: unknown; [k: string]: unknown }
 export interface Results {
   sessionId: string; contentId: string; rulesetId: string; mode: string; won: boolean; reason: string | null; score: Score; ticks: number;
   invalidActions: number; elapsedMs: number; stats: State["stats"]; goals: Goal[]; seed: number; replay: Replay; lessonPassed?: boolean;
@@ -54,7 +56,7 @@ export interface Session {
   readonly tickMs: number; readonly phase: string; readonly paused: boolean; countdownRemaining: number;
   getSnapshot(): State; getAlpha(): number; getSafeTurns(): { dir: Dir }[];
   start(countdownSeconds?: number): void; destroy(): void; advance(dtMs: number): void;
-  dispatch(dir: Dir): { ok: boolean; reason?: string }; canUndo(): boolean; undo(): boolean;
+  dispatch(dir: Dir): { ok: boolean; reason?: string }; dispatchCommand(command: Command): { ok: boolean }; canBoost(): boolean; canUndo(): boolean; undo(): boolean;
   pause(reason?: string): void; resume(): void; abandon(): void;
 }
 export interface SessionOpts { config: RulesConfig; mode?: string; contentId?: string; rulesetId?: string; tickScale?: number; onEvent?: (e: GameEvent) => void }
@@ -77,8 +79,8 @@ interface RulesApi {
 }
 interface ContentApi {
   THEMES: Theme[]; JOURNEY_STAGES: Descriptor[]; TUTORIALS: Tutorial[]; CHALLENGES: Challenge[];
-  PRACTICE_DIFFICULTIES: { id: string; name: string }[]; themeById(id: string): Theme; dailyConfig(d?: Date): Descriptor;
-  practiceConfig(d: string, theme?: string): Descriptor; toRulesConfig(d: Descriptor): RulesConfig; stageById(id: string): Descriptor | null;
+  PRACTICE_DIFFICULTIES: { id: string; name: string }[]; TACTICS: { id: string; name: string; desc: string; rounds: number }[]; monthlyRule(d?: Date): { id: string; name: string; desc: string }; eventConfig(d?: Date): Descriptor; themeById(id: string): Theme; dailyConfig(d?: Date): Descriptor;
+  practiceConfig(d: string, theme?: string, tactic?: string): Descriptor; toRulesConfig(d: Descriptor): RulesConfig; stageById(id: string): Descriptor | null;
 }
 interface RngApi {
   createRng(seed: number): { state: number }; nextFloat(r: { state: number }): number; nextInt(r: { state: number }, n: number): number;

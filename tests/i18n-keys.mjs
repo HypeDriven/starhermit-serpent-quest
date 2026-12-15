@@ -3,7 +3,7 @@
 // the display fields of the content tables.
 import { readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
-import { THEMES, JOURNEY_STAGES, TUTORIALS, CHALLENGES, PRACTICE_DIFFICULTIES } from '../js/content.js';
+import { THEMES, JOURNEY_STAGES, TUTORIALS, CHALLENGES, PRACTICE_DIFFICULTIES, TACTICS, MONTHLY_RULES } from '../js/content.js';
 
 const ROOT = new URL('..', import.meta.url).pathname;
 const SKIP = new Set(['i18n.js', 'i18n.ts']);
@@ -36,6 +36,9 @@ export function contentKeys() {
   for (const t of TUTORIALS) add(t.name, t.text);
   for (const c of CHALLENGES) add(c.name, c.desc);
   for (const d of PRACTICE_DIFFICULTIES) add(d.name);
+  for (const x of TACTICS) add(x.name, x.desc);
+  for (const r of MONTHLY_RULES) add(r.name, r.desc);
+  add('Standard');
   // Rule rejections (js/rules.js) and the death caption (native/audio.ts CAPTIONS) shown through T().
   add('The round is already over.', 'Unknown direction.', 'The serpent cannot reverse into itself.',
     'Command is not an object.', 'Unknown command type.', 'Low thud — serpent down');

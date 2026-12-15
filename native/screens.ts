@@ -43,7 +43,7 @@ import {
   ACHIEVEMENTS, COSMETICS, app, boards, canUndo, chaseDescriptor, copyInvite, currentFlow, dailyChipText, dailyDescriptor, dailyLabel,
   describeFacts, discardSnapshot, doHint, doUndo, durationText, equipCosmetic, fresh, ghostEntries, goBack, hudRects, inRound,
   isRanked, isReplay, later, leaderboardLine, lessonGoal, modeLabel, navigate, now, openMode, openOverRound, playerName,
-  playerSteer, playing, progression, quickPlay, quitRound, replayTutorials, resolveDescriptor, restartRound, resultsNext, resume, resumeSnapshot,
+  playerBoost, playerSteer, playing, progression, quickPlay, quitRound, replayTutorials, resolveDescriptor, restartRound, resultsNext, resume, resumeSnapshot,
   saveGuestName, selectChallenge, selectStage, session, setSetupOption, signIn, snapshotLabel, stage, startLesson, startSetup, togglePause, watchReplay,
 } from "./main.ts";
 import { token } from "./style.ts";
@@ -275,7 +275,8 @@ function mirrorText(): string {
   if (t - mirror.at < 1 && mirror.text) return mirror.text;
   const s = session!.state;
   const head = s.snake.body[0]!;
-  const food = s.food.map((f) => T(f.kind === "golden" ? N("golden berry at column {x}, row {y}") : N("berry at column {x}, row {y}"), { x: f.x + 1, y: f.y + 1 })).join("; ");
+  const itemNames: Record<string, string> = { mass: N("pellet"), sprite: N("fleeing berry"), frost: N("frost power-up"), feast: N("feast power-up") };
+  const food = s.food.map((f) => itemNames[f.kind] ? T("{item} at column {x}, row {y}", { item: T(itemNames[f.kind]!), x: f.x + 1, y: f.y + 1 }) : T(f.kind === "golden" ? N("golden berry at column {x}, row {y}") : N("berry at column {x}, row {y}"), { x: f.x + 1, y: f.y + 1 })).join("; ");
   const threats = s.rivals.filter((r) => r.alive && r.tier === "big").map((r) => T("hunter at column {x}, row {y}", { x: r.body[0]!.x + 1, y: r.body[0]!.y + 1 })).join("; ");
   const dirs: Record<Dir, string> = { up: N("up"), down: N("down"), left: N("left"), right: N("right") };
   mirror = {
@@ -299,7 +300,18 @@ function tray(L: Layout, st: { x: number; y: number; w: number; h: number }): vo
       };
       ui.row("dpad-1", () => { cell(null, "", ""); cell("up", "▲", N("Steer up")); cell(null, "", ""); }, { spacing: gap });
       ui.row("dpad-2", () => { cell("left", "◀", N("Steer left")); cell(null, "", ""); cell("right", "▶", N("Steer right")); }, { spacing: gap });
-      ui.row("dpad-3", () => { cell(null, "", ""); cell("down", "▼", N("Steer down")); cell(null, "", ""); }, { spacing: gap });
+      const boost = session?.state.snake.boost;
+      const boostCell = (): void => {
+        if (!boost || isReplay()) { cell(null, "", ""); return; }
+        button({ id: "tray-boost", text: "⚡", name: T("Boost"), style: "tray-btn", width: size, height: size,
+          selected: boost.queued || boost.ticks > 0, disabled: !live || !session?.canBoost(), click: false, act: playerBoost,
+          content: () => ui.style(__l10nStyle("tray-glyph")).label("⚡") });
+      };
+      ui.row("dpad-3", () => {
+        if (left) boostCell(); else cell(null, "", "");
+        cell("down", "▼", N("Steer down"));
+        if (left) cell(null, "", ""); else boostCell();
+      }, { spacing: gap });
     }, { spacing: gap });
   };
   const actions = (): void => {
@@ -504,6 +516,8 @@ const MODES: [string, string, string][] = [
   ["journey", N("Journey"), N("A 42-stage authored path with mastery gates.")],
   ["daily", N("Daily"), N("One shared garden per UTC day. Ranked.")],
   ["practice", N("Practice"), N("Your pace: difficulty, undo, unranked.")],
+  ["event", N("Monthly event"), N("A new arena rule every month. Unranked.")],
+  ["duel", N("Duel"), N("Two players take turns. The longer serpent wins.")],
   ["challenge", N("Challenge"), N("Constrained goals: move limits, speed, mazes.")],
   ["chase", N("Score chase"), N("One long run. Highest score wins.")],
 ];
@@ -560,15 +574,17 @@ function challengesScreen(w: number, L: Layout): void {
 }
 
 // ------------------------------------------------------------------ setup (ui.js setup)
-function steeringHints(): string[] {
+function steeringHints(allowBoost: boolean): string[] {
   // primaryPointer() is "none" on a phone until the first touch: phone-sized windows count as touch.
   const coarse = layoutNow().phone || primaryPointer() === "coarse";
-  return [
+  const hints = [
     coarse ? T("Steer with the on-screen pad, a swipe, or by tapping a tile.")
       : T("Steer with {up} {left} {down} {right}, or click a tile.", { up: keysFor("up") || "W", left: keysFor("left") || "A", down: keysFor("down") || "S", right: keysFor("right") || "D" }),
     T("The serpent never stops — it keeps sliding forward until you turn it."),
     T("Hitting a hedge wall, your own tail or a rival ends the round."),
   ];
+  if (allowBoost) hints.push(T("At length 5, tap ⚡ or press {boost} to dash. It costs 2 segments and leaves pellets.", { boost: keysFor("boost") || "X" }));
+  return hints;
 }
 function setupScreen(w: number, L: Layout): void {
   const setup = app.setup;
@@ -594,7 +610,7 @@ function setupScreen(w: number, L: Layout): void {
   if (flowDef.mode !== "learn") {
     card("setup-steer", w, (inner) => {
       para(T("How to steer"), inner, "card-h2");
-      bullets("setup-hint", steeringHints(), inner);
+      bullets("setup-hint", steeringHints(!!desc.mechanics?.allowBoost), inner);
       const p = progression();
       if (!Object.values(p.tutorials).some((t) => t?.done) && !Object.values(p.stages).some((s) => s?.attempts)) {
         ui.row("setup-learn", () => {
@@ -613,6 +629,14 @@ function setupScreen(w: number, L: Layout): void {
       const themes = Content.THEMES;
       const tIdx = Math.max(0, themes.findIndex((t) => t.id === (setup.options.theme || "meadow")));
       selectRow("opt-theme", T("Garden theme"), tIdx, themes.map((t) => T(t.name)), inner, (i) => setSetupOption("theme", themes[i]!.id));
+      const rounds = progression().totalRounds;
+      const open = Content.TACTICS.filter((x) => rounds >= x.rounds);
+      const styles = [{ id: "", name: "Standard", desc: "" }, ...open];
+      const sIdx = Math.max(0, styles.findIndex((x) => x.id === (setup.options.tactic || "")));
+      selectRow("opt-tactic", T("Playing style"), sIdx, styles.map((x) => T(x.name)), inner, (i) => setSetupOption("tactic", styles[i]!.id));
+      if (styles[sIdx]!.desc) para(T(styles[sIdx]!.desc), inner, "hint", "opt-tactic-desc");
+      const next = Content.TACTICS.find((x) => rounds < x.rounds);
+      if (next) para(T("Play {n} more rounds to unlock {style}.", { n: next.rounds - rounds, style: T(next.name) }), inner, "dim-small", "opt-tactic-lock");
     });
   }
 }

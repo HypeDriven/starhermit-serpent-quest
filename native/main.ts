@@ -26,7 +26,7 @@ import { onAction, onPointerButton, onPointerMove, onTouch, vibrate } from "star
 import * as ui from "starhermit:ui";
 import { onSessionEnded, requestSignIn } from "starhermit:platform";
 import {
-  BUILD_VERSION, Content, GameSession, Progress, Rng, Rules, type BoardEntry, type Descriptor, type Dir, type GameEvent, type Results,
+  BUILD_VERSION, Content, GameSession, Progress, Rng, Rules, type BoardEntry, type Descriptor, type Dir, type GameEvent, type Replay, type Results,
   type RulesConfig, type Session, type State, type Tutorial,
 } from "./game.ts";
 import * as audio from "./audio.ts";
@@ -56,7 +56,7 @@ export const REASON_TEXT: Record<string, string> = {
   "crashed-obstacle": N("A rock ended that path."), "eaten-by-rival": N("A hunter caught your serpent."),
   "moves-exhausted": N("Out of moves."), "time-up": N("Time ran out."), abandoned: N("Round left unfinished."),
 };
-const MODE_LABELS: Record<string, string> = { learn: N("Lesson"), journey: N("Journey"), daily: N("Daily"), practice: N("Practice"), challenge: N("Challenge"), chase: N("Score chase"), replay: N("Replay") };
+const MODE_LABELS: Record<string, string> = { learn: N("Lesson"), journey: N("Journey"), daily: N("Daily"), practice: N("Practice"), event: N("Event"), duel: N("Duel"), challenge: N("Challenge"), chase: N("Score chase"), replay: N("Replay") };
 export const modeLabel = (mode: string): string => (MODE_LABELS[mode] ? T(MODE_LABELS[mode]!) : "");
 export const DIR_NAMES: Record<Dir, string> = { up: N("up"), down: N("down"), left: N("left"), right: N("right") };
 export const TEACHES: Record<string, string> = {
@@ -72,10 +72,10 @@ export interface Flow {
   tutorial?: Tutorial; replay?: ReplaySource | null;
 }
 export interface CurrentFlow extends Flow { descriptor: Descriptor; config: RulesConfig; ranked: boolean; lastResults?: Results; lb?: platform.Posted | "posting" | null }
-interface ReplaySource { commands: { tick: number; dir: Dir }[]; cursor: number; resultsCache: Results; originalFlow: CurrentFlow }
+interface ReplaySource { commands: Replay["commands"]; cursor: number; resultsCache: Results; originalFlow: CurrentFlow }
 export interface ResultsView {
   results: Results; isReplay: boolean; newlyUnlocked: typeof ACHIEVEMENTS; headline: string; won: boolean; reasonText: string;
-  comparison: string | null; nextAction: "restart" | "next-stage" | "next-lesson"; nextLabel: string; canReplay: boolean;
+  comparison: string | null; nextAction: "restart" | "next-stage" | "next-lesson" | "duel-next"; nextLabel: string; canReplay: boolean;
 }
 
 export const app = {
@@ -119,7 +119,7 @@ export function announce(text: string, assertive = false): void {
   pendingAnnounce = { text: text.slice(0, 500), assertive };
 }
 export function toast(text: string, kind = ""): void {
-  ui.toast!(text, { kind: kind === "warn" ? "warning" : "info", duration: 2.6, position: app.screen || !session ? "bottom" : "top", offset: app.screen || !session ? 20 : 64, style: ["toast-box", kind === "warn" ? "toast-warn-text" : "toast-text"], dismissible: false });
+  ui.toast!(text, { kind: kind === "warn" ? "warning" : "info", duration: 2.6, position: app.screen || !session ? "bottom" : "top", offset: app.screen || !session ? 20 : 64, style: kind === "warn" ? "toast-warn-text" : "toast-text", dismissible: false });
   if (kind === "warn") announce(text, true);
 }
 function caption(text: string): void {
@@ -194,7 +194,17 @@ function tutorialDescriptor(t: Tutorial): Descriptor {
 export function resolveDescriptor(flow: Flow): Descriptor {
   return typeof flow.descriptor === "function" ? flow.descriptor(app.setup?.options ?? {}) : flow.descriptor;
 }
-export const isRanked = (mode: string): boolean => mode !== "practice" && mode !== "learn" && !platform.options.timingAssist;
+const UNRANKED_MODES = new Set(["practice", "learn", "event", "duel"]);
+export const isRanked = (mode: string): boolean => !UNRANKED_MODES.has(mode) && !platform.options.timingAssist;
+
+// Duel: two players take turns on one garden; the longer serpent wins.
+let duel: { turn: 1 | 2; len1: number; len2: number } | null = null;
+let duelCarry = false;
+export const duelState = (): typeof duel => duel;
+export function duelDescriptor(): Descriptor {
+  const d = Content.practiceConfig("steady", "moonpond");
+  return { ...d, id: "duel", seed: Rng.seedFromString("duel"), goals: [], maxTicks: 450, mechanics: { ...d.mechanics, allowUndo: false, allowBoost: false, fleeing: false } } as Descriptor;
+}
 
 /** main.js describeFacts. */
 export function describeFacts(desc: Descriptor, config: RulesConfig): string[] {
@@ -230,9 +240,11 @@ export function showSetup(flow: Flow): void {
 // ------------------------------------------------------------------ rounds (main.js)
 export function startRound(flow: Flow): void {
   const desc = resolveDescriptor(flow);
-  const config = Content.toRulesConfig(desc);
+  const config = flow.replay?.originalFlow.config ?? Content.toRulesConfig(desc);
   stopSession();
   stopAttract();
+  if (flow.mode === "duel") { if (!duelCarry || !duel) duel = { turn: 1, len1: 0, len2: 0 }; else duel.turn = 2; }
+  duelCarry = false;
   currentFlow = { ...flow, descriptor: desc, config, ranked: isRanked(flow.mode) };
   lessonTracker = flow.tutorial ? { tutorial: flow.tutorial, actions: 0, events: 0, done: false } : null;
   replaySource = flow.replay ?? null;
@@ -285,6 +297,10 @@ export function playerSteer(dir: Dir): void {
   noteLessonAction();
 }
 
+export function playerBoost(): void {
+  if (playing() && session?.canBoost()) session.dispatchCommand({ type: "boost" });
+}
+
 function onSessionEvent(e: GameEvent): void {
   switch (e.type) {
     case "countdown":
@@ -309,12 +325,15 @@ function onSessionEvent(e: GameEvent): void {
       trackLessonEvent("eat");
       break;
     case "grow": render.playEvent(e); break;
+    case "boost": audio.play("go"); caption(T("Boost")); render.playEvent(e); haptic([16, 24, 12]); break;
+    case "power": audio.play("eat-golden"); caption(e.kind === "frost" ? T("Frost: rivals frozen") : T("Feast: food scores double")); render.playEvent(e); haptic(14); break;
     case "rival-defeated":
       audio.play("rival-defeated");
       render.playEvent(e);
       haptic(25);
       trackLessonEvent("rival-defeated");
       break;
+    case "coil": render.playEvent(e); haptic([20, 30, 20]); break;
     case "undo": audio.play("undo"); render.playEvent(e); break;
     case "pause": onPaused(e.reason ?? "user"); break;
     case "resume": render.setPaused(false); audio.setSuspended(false); break;
@@ -486,6 +505,11 @@ function onResolved(results: Results): void {
   }
   flow.lastResults = results;
   flow.lb = null;
+  if (flow.mode === "duel") {
+    duel = duel ?? { turn: 1, len1: 0, len2: 0 };
+    const len = session?.state.snake.body.length ?? 0;
+    if (duel.turn === 1) duel.len1 = len; else duel.len2 = len;
+  }
   const p = progression(), b = boards();
   p.totalRounds += 1;
   const newly: typeof ACHIEVEMENTS = [];
@@ -572,6 +596,19 @@ function showResults(results: Results, extra: { isReplay?: boolean; newlyUnlocke
   const headline = isReplayView ? T("Replay") : lessonPassed ? T("Lesson complete!") : won ? T("Garden cleared!") : T("The garden wins");
   let nextAction: ResultsView["nextAction"] = "restart";
   let nextLabel = T("Play again");
+  let headlineText = headline;
+  let duelReason = "";
+  if (!isReplayView && original.mode === "duel" && duel) {
+    if (duel.turn === 1) {
+      headlineText = T("Player 1 finished at length {len}.", { len: duel.len1 });
+      duelReason = T("Hand the device to Player 2: beat length {len}!", { len: duel.len1 });
+      nextAction = "duel-next"; nextLabel = T("Player 2's turn");
+    } else {
+      headlineText = duel.len1 === duel.len2 ? T("A tie at length {len}!", { len: duel.len1 }) : T("Player {n} wins with length {len}!", { n: duel.len2 > duel.len1 ? 2 : 1, len: Math.max(duel.len1, duel.len2) });
+      duelReason = T("Player 1: {a} · Player 2: {b}", { a: duel.len1, b: duel.len2 });
+      nextLabel = T("Rematch");
+    }
+  }
   if (!isReplayView && original.mode === "journey" && won) {
     const idx = Content.JOURNEY_STAGES.findIndex((s) => s.id === original.descriptor.id);
     if (idx >= 0 && idx + 1 < Content.JOURNEY_STAGES.length) { nextAction = "next-stage"; nextLabel = T("Next stage →"); }
@@ -580,15 +617,15 @@ function showResults(results: Results, extra: { isReplay?: boolean; newlyUnlocke
     if (idx >= 0 && idx + 1 < Content.TUTORIALS.length) { nextAction = "next-lesson"; nextLabel = T("Next lesson →"); }
   }
   app.results = {
-    results, isReplay: isReplayView, newlyUnlocked: extra.newlyUnlocked ?? [], headline, won: won || lessonPassed,
-    reasonText: isReplayView ? T("Watching the recorded round.") : lessonPassed && results.reason === "abandoned" ? T("Lesson target met — nicely done.")
+    results, isReplay: isReplayView, newlyUnlocked: extra.newlyUnlocked ?? [], headline: headlineText, won: duelReason ? true : won || lessonPassed,
+    reasonText: duelReason ? duelReason : isReplayView ? T("Watching the recorded round.") : lessonPassed && results.reason === "abandoned" ? T("Lesson target met — nicely done.")
       : REASON_TEXT[results.reason ?? ""] ? T(REASON_TEXT[results.reason ?? ""]!) : "",
     comparison: isReplayView ? null : buildComparison(results, flow), nextAction, nextLabel,
     canReplay: !isReplayView && !!results.replay,
   };
   openScreen("results");
   app.focusNext = "btn-results-next";
-  announce(T("{headline}. Total score {score}.", { headline, score: results.score.total }), true);
+  announce(T("{headline}. Total score {score}.", { headline: headlineText, score: results.score.total }), true);
   if (extra.newlyUnlocked?.length) audio.play("achievement");
 }
 /** The results screen's leaderboard line (Score chase, signed in). */
@@ -604,6 +641,7 @@ export function resultsNext(): void {
   const v = app.results;
   if (!flow || !v) return;
   if (v.isReplay) { startRound(replaySource!.originalFlow); return; }
+  if (v.nextAction === "duel-next") { duelCarry = true; restartRound(); return; }
   if (v.nextAction === "next-stage") {
     const idx = Content.JOURNEY_STAGES.findIndex((s) => s.id === flow.descriptor.id);
     const next = Content.JOURNEY_STAGES[idx + 1];
@@ -648,7 +686,7 @@ export function quickPlay(): void {
   const p = progression();
   const next = Content.JOURNEY_STAGES.find((st, i) => !p.stages[st.id]?.won && (i === 0 || p.stages[Content.JOURNEY_STAGES[i - 1]!.id]?.won));
   if (next) showSetup({ mode: "journey", descriptor: next, title: () => T("Stage {n}: {name}", { n: next.index ?? 0, name: T(String(next.name)) }) });
-  else showSetup({ mode: "practice", descriptor: (o) => Content.practiceConfig(o.difficulty || "steady", o.theme), title: () => T("Practice") });
+  else showSetup({ mode: "practice", descriptor: (o) => Content.practiceConfig(o.difficulty || "steady", o.theme, o.tactic), title: () => T("Practice") });
 }
 export function openMode(id: string): void {
   switch (id) {
@@ -656,7 +694,14 @@ export function openMode(id: string): void {
     case "journey": navigate("journey"); break;
     case "challenge": navigate("challenges"); break;
     case "daily": dailyPlay(); break;
-    case "practice": showSetup({ mode: "practice", descriptor: (o) => Content.practiceConfig(o.difficulty || "steady", o.theme || "meadow"), title: () => T("Practice"), subtitle: () => T("Undo available. Unranked — experiment freely.") }); break;
+    case "practice": showSetup({ mode: "practice", descriptor: (o) => Content.practiceConfig(o.difficulty || "steady", o.theme || "meadow", o.tactic), title: () => T("Practice"), subtitle: () => T("Undo available. Unranked — experiment freely.") }); break;
+    case "event": {
+      const date = new Date(platform.nowMs());
+      const rule = Content.monthlyRule(date);
+      showSetup({ mode: "event", descriptor: Content.eventConfig(date), title: () => T("Monthly Event — {rule}", { rule: T(rule.name) }), subtitle: () => T(rule.desc) });
+      break;
+    }
+    case "duel": showSetup({ mode: "duel", descriptor: duelDescriptor(), title: () => T("Duel"), subtitle: () => T("Player 1 plays, then hands over the device. Same garden: the longer serpent wins.") }); break;
     case "chase": showSetup({ mode: "chase", descriptor: chaseDescriptor(), title: () => T("Weekly Score Chase"), subtitle: () => T("Same garden all week for everyone. One long run.") }); break;
   }
 }
@@ -730,7 +775,7 @@ export function resumeSnapshot(): void {
     session = GameSession.fromSnapshot({ config, tickScale, mode, contentId: String(data.contentId), rulesetId: String(data.rulesetId), onEvent: onSessionEvent },
       JSON.stringify(data.state), data.replay);
     session.elapsedMs = Number.isFinite(data.elapsedMs) ? Number(data.elapsedMs) : session.state.tick * session.tickMs;
-    currentFlow = { mode, descriptor: descriptor ?? ({ id: String(data.contentId), themeId: String(data.themeId) } as Descriptor), config, tutorial, ranked: mode !== "practice" && mode !== "learn" && tickScale === 1 };
+    currentFlow = { mode, descriptor: descriptor ?? ({ id: String(data.contentId), themeId: String(data.themeId) } as Descriptor), config, tutorial, ranked: isRanked(mode) && tickScale === 1 };
     const lt = data.lessonTracker as { actions?: number; events?: number; done?: boolean } | null;
     lessonTracker = tutorial ? { tutorial, actions: lt?.actions || 0, events: lt?.events || 0, done: !!lt?.done } : null;
     replaySource = null;
@@ -777,7 +822,8 @@ onAction((e) => {
   }
   if (app.screen || !session || app.pause) return;
   if (a === "up" || a === "down" || a === "left" || a === "right") { ui.setFocus(null); playerSteer(a); return; }
-  if (a === "undo") doUndo();
+  if (a === "boost") { if (fresh()) playerBoost(); }
+  else if (a === "undo") doUndo();
   else if (a === "hint") doHint();
   // camera_reset: the camera springs re-centre on their own (as before)
 });
@@ -796,7 +842,7 @@ let drag: { id: number; x0: number; y0: number; sx: number; sy: number; t0: numb
 let hover: { x: number; y: number } | null = null;
 onTouch((e) => {
   lastTouch = clockMs;
-  if ((e as unknown as { control?: boolean }).control) return;
+  if (e.control) return;
   events.push({ kind: e.phase === "start" ? "down" : e.phase === "move" ? "move" : e.phase === "end" ? "up" : "cancel", x: e.x, y: e.y, id: e.id });
 });
 onPointerButton((e) => {
@@ -881,9 +927,9 @@ function driveAttract(): void {
 }
 function driveReplay(): void {
   const src = replaySource!, s = session!;
-  if (s.state.status !== "active") return;
+  if (s.phase !== "active" || s.paused) return;
   while (src.cursor < src.commands.length && src.commands[src.cursor]!.tick <= s.state.tick + 1) {
-    s.dispatch(src.commands[src.cursor]!.dir);
+    s.dispatchCommand(src.commands[src.cursor]!);
     src.cursor += 1;
   }
 }

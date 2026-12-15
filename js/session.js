@@ -10,8 +10,8 @@
 // frame; a hidden page is paused by the host instead of a clamped gap.)
 
 import {
-  createGame, applyCommand, advanceTick, serializeState, deserializeState,
-  hashState, getLegalActions, getSafeTurns, cloneState,
+  createGame, applyCommand, advanceTick, deserializeState,
+  hashState, getLegalActions, getSafeTurns, cloneState, canBoost,
 } from './rules.js';
 import { hashString, canonicalJson } from './rng.js';
 
@@ -47,6 +47,7 @@ export class GameSession {
 
     this._seenCommandIds = new Set();
     this._undoStack = [];
+    this._rewindState = this.state;
     this._accumulator = 0;
     this._running = false;
     this._paused = false;
@@ -57,7 +58,8 @@ export class GameSession {
   }
 
   get tickMs() {
-    return Math.max(60, Math.round(this.state.config.tickMs * this.tickScale));
+    const speed = this.state.snake.boost?.ticks > 0 ? 0.65 : 1;
+    return Math.max(60, Math.round(this.state.config.tickMs * this.tickScale * speed));
   }
 
   get phase() { return this._phase; }
@@ -109,20 +111,22 @@ export class GameSession {
     // Fixed simulation step; never more than 8 catch-up ticks per step.
     let steps = 0;
     while (this._accumulator >= this.tickMs - 1e-6 && steps < 8 && this._phase === 'active') {
-      this._accumulator = Math.max(0, this._accumulator - this.tickMs);
-      this._tick();
+      const duration = this.tickMs;
+      this._accumulator = Math.max(0, this._accumulator - duration);
+      this._tick(duration);
       steps++;
     }
     if (steps === 8) this._accumulator = 0; // drop excess rather than spiral
   }
 
-  _tick() {
-    if (this.state.config.mechanics.allowUndo) {
-      this._undoStack.push(serializeState(this.state));
+  _tick(duration) {
+    if (this.state.config.mechanics.allowUndo && this._rewindState) {
+      this._undoStack.push({ state: this._rewindState, duration });
       if (this._undoStack.length > 300) this._undoStack.shift();
     }
     const { state, events } = advanceTick(this.state);
     this.state = state;
+    this._rewindState = state;
     for (const e of events) this.onEvent(e);
     if (this.state.tick % 50 === 0) {
       this.replay.hashes.push({ tick: this.state.tick, hash: hashState(this.state) });
@@ -133,16 +137,24 @@ export class GameSession {
   // All player intent enters here. Commands carry unique ids; duplicates are
   // rejected idempotently instead of relying on debounce timers.
   dispatch(dir) {
+    return this.dispatchCommand({ type: 'turn', dir });
+  }
+
+  canBoost() {
+    return this._phase === 'active' && !this._paused && canBoost(this.state);
+  }
+
+  dispatchCommand(command) {
     if (this._phase !== 'active' || this._paused) return { ok: false, reason: 'not-active' };
     const id = 'c' + (++commandCounter) + '-' + this.sessionId;
     if (this._seenCommandIds.has(id)) return { ok: false, reason: 'duplicate' };
     this._seenCommandIds.add(id);
-    const cmd = { id, type: 'turn', dir };
+    const cmd = { ...command, id };
     const res = applyCommand(this.state, cmd);
     if (!res.error) {
-      this.replay.commands.push({ tick: this.state.tick + 1, id, type: 'turn', dir });
+      this.replay.commands.push({ ...cmd, tick: this.state.tick + 1 });
       this.state = res.state;
-      this.onEvent({ type: 'input-ack', dir });
+      if (cmd.type === 'turn') this.onEvent({ type: 'input-ack', dir: cmd.dir });
       for (const e of res.events) this.onEvent(e);
       return { ok: true };
     }
@@ -159,9 +171,12 @@ export class GameSession {
     if (!this.canUndo()) return false;
     // Step back two ticks (one for the current in-flight state) when possible.
     const steps = Math.min(2, this._undoStack.length);
-    let snap = null;
-    for (let i = 0; i < steps; i++) snap = this._undoStack.pop();
-    this.state = deserializeState(snap);
+    for (let i = 0; i < steps; i++) {
+      const snap = this._undoStack.pop();
+      this.state = snap.state;
+      this.elapsedMs = Math.max(0, this.elapsedMs - snap.duration);
+    }
+    this._rewindState = this.state;
     this._accumulator = 0;
     // Rewind the replay envelope so the recorded run still matches the restored
     // state: drop commands/hashes stamped after the rewind point and subtract
@@ -169,7 +184,6 @@ export class GameSession {
     const stateTick = this.state.tick;
     this.replay.commands = this.replay.commands.filter((c) => c.tick <= stateTick);
     this.replay.hashes = this.replay.hashes.filter((h) => h.tick <= stateTick);
-    this.elapsedMs = Math.max(0, this.elapsedMs - steps * this.tickMs);
     this.onEvent({ type: 'undo' });
     return true;
   }
@@ -238,6 +252,8 @@ export class GameSession {
     const session = new GameSession(opts);
     session.state = deserializeState(serializedState);
     if (replay) session.replay = replay;
+    const { snake } = session.state;
+    session._rewindState = snake.queuedDir || snake.boost?.queued ? null : session.state;
     session._phase = 'countdown';
     return session;
   }
