@@ -12,7 +12,7 @@
     "metadataSource": "starhermit.txt",
     "createdAt": "2026-09-01T07:01:06.950106+00:00",
     "coverArtSource": "manifest",
-    "coverArtUpdatedAt": "2026-12-16T17:52:58.193508+00:00",
+    "coverArtUpdatedAt": "2026-12-17T17:02:40.070037+00:00",
     "submittedByUserId": "2712e04e-461b-4d23-81ae-e40b429128a8",
     "submittedByUsername": "starhermit",
     "hosting": {
@@ -22,9 +22,9 @@
       "pinnedCommitSha": null,
       "deployedCommitSha": null,
       "deployError": null,
-      "deployedAt": "2026-12-16T17:52:58.180183+00:00",
+      "deployedAt": "2026-12-17T17:02:40.054623+00:00",
       "externalLaunchUrl": null,
-      "engineVersion": "1.62.0",
+      "engineVersion": "1.71.0",
       "deployWarning": null
     },
     "description": "Steer a growing serpent through garden arenas, collecting food and defeating smaller rivals while avoiding larger threats.",
@@ -36,10 +36,10 @@
     "links": [],
     "isDisabled": false
   },
-  "publishedAt": "2026-12-16T17:52:58.363Z",
-  "sourceCommit": "702dbb65628b0d992dbed50e0fa6f1e518feabf5",
-  "bytesReceived": 3407155,
-  "archiveSha256": "f8fe5044d9bdfeb85a424a98fd58bd8cdd45b99dfb15853a8e5c17f4a926141d",
+  "publishedAt": "2026-12-17T17:02:40.318Z",
+  "sourceCommit": "2f23b3e226db4513954e742d62209a67c55b594f",
+  "bytesReceived": 3407164,
+  "archiveSha256": "f8f9e5778220a362fd9249cdb37c66111b53b3e939ae9113e479f57f75fe6469",
   "indexSha256": "a0120be7028d1f3eea14f13590266b36724f816c6701037852c4ecb713f83212",
   "result": {
     "staged": false,
@@ -48,10 +48,10 @@
     "clientPublished": true,
     "serverImageLoaded": false,
     "imageDigest": null,
-    "bytesReceived": 3407155,
+    "bytesReceived": 3407164,
     "mode": "replace",
     "filesRemoved": 0,
-    "engineVersion": "1.62.0",
+    "engineVersion": "1.71.0",
     "deployWarning": null
   },
   "liveVerification": {
