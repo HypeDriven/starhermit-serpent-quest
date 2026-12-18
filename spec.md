@@ -9,7 +9,7 @@
 
 ## 0. Implementation on the StarHermit engine
 
-Serpent Quest is a StarHermit engine **script game** (`starhermit.txt`: `engine.api=1`, `engine.entry=native/main.ts`, `engine.version=1.71.0`, `engine.minor=70`, capabilities `platform`, `storage`, `clipboard`; `server=score-script.js`). The StarHermit client plays it natively; browsers open `launch=index.html`, the engine's web loader that `npm run package` writes with `starhermit-files.json` (never edit them; repackage after every change).
+Serpent Quest is a StarHermit engine **script game** (`starhermit.txt`: `engine.api=1`, `engine.entry=native/main.ts`, `engine.version=1.72.0`, `engine.minor=71`, capabilities `platform`, `storage`, `clipboard`; `server=score-script.js`). The StarHermit client plays it natively; browsers open `launch=index.html`, the engine's web loader that `npm run package` writes with `starhermit-files.json` (never edit them; repackage after every change).
 
 - **Rules and content** are plain ES modules shared with the node tests and unchanged in what they decide: `js/rules.js` (grid, serpent, food, rivals, commands, the tick, scoring, replay), `js/content.js` (five themes, 42 Journey stages, five lessons, six challenges, the Daily, practice), `js/rng.js`, `js/session.js` (countdown, fixed ticks on the host's clock — `advance(dtMs)` — undo, replay envelope, results), `js/progress.js` (the save model: progression / boards merges, the old cloud slot, the game's options), `js/i18n.js` + `js/locales/` + `js/sh-strings.js`.
 - **Client** (`native/*.ts`): `main.ts` (screen flow, modes, round lifecycle, results, achievements, local boards and garden spirits, input, the fixed-step clock, lifecycle), `screens.ts` (`starhermit:ui`), `render.ts` (`starhermit:scene`), `audio.ts`, `platform.ts`, `quality.ts`, `style.ts`, `i18n.ts`, `game.ts` (types for the JS modules). The procedural detail textures are baked once by `tools/bake-textures.mjs` (the old painters run in Chrome) into `assets/textures/` — per-pixel painting is far too slow in the native interpreter.
@@ -343,4 +343,4 @@ Higher graphics tiers use native per-object motion blur for moving pieces and ef
 
 On engine 1.53.0 and later, browser play through WebGL 2 compiles a frame's shader programs together and holds that frame until they are linked, blends skinned meshes in one pass, reuses the window pass's depth, and uses a hardware WebGL 2 context when WebGPU's adapter is software.
 
-On engine 1.71.0 (host API minor 70), slow devices get the engine's resolution budget and steadier launch detection. The engine handles Auto and Custom graphics and times WebGPU work for Auto on supported browsers.
+On engine 1.72.0 (host API minor 71), slow devices get the engine's resolution budget and steadier launch detection. The engine handles Auto and Custom graphics and times WebGPU work for Auto on supported browsers.
